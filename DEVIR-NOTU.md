@@ -9,7 +9,7 @@ Canlı: http://vvkt33h2pmm1ehaszjan4onw.188.132.198.144.sslip.io/ (geçici adres
   - `/api/apt/*` → apiturkiye.com (il, ilçe, mahalle, sokak, kapı no, autocomplete)
   - `/api/yandex/search` → Yandex Geocoder
   - `/api/google/search` → Google Places (New) Text Search
-  - `/api/apt-index` → il+ilçe dizini (ilçe adından ili bulmak için; ilk açılışta ~82 istekle kurulur, `/data/district-index.json` içinde 7 gün saklanır)
+  - `/api/apt-index` → il+ilçe dizini (ilçe adından ili bulmak için; ilk açılışta ~82 istekle kurulur, `/data/district-index.json` içinde saklanır; 7 günü geçince arka planda yenilenir, o sırada eskisi kullanılır; başarısız denemeden sonra 1 saat beklenir)
   - `/api/config` → hangi kaynakların anahtarı tanımlı
 - `public/index.html`: tek sayfa arayüz (Leaflet + OSM haritası). Üç sütun: arama, seçilen adres, harita.
   Arama iki listede çıkar: "Resmi adres kayıtları" (apiturkiye) ve "Yer/site/cami/işyeri" (Google + Yandex + Photon + Nominatim).

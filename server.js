@@ -72,8 +72,9 @@ async function upstream(res, svc, cacheKey, ttlMin, url, init) {
 
 // --- il/ilçe dizini: dosyada saklanır, yeniden başlatmada ve yayında kota harcanmaz ---
 const indexFile = path.join(path.dirname(usageFile), 'district-index.json');
-let distIndex = null, distBuilding = null;
-try { const j = JSON.parse(fs.readFileSync(indexFile, 'utf8')); if (Date.now() - j.t < 7 * 864e5) distIndex = j; } catch { }
+const INDEX_MAX_AGE = 7 * 864e5;
+let distIndex = null, distBuilding = null, distRetryAfter = 0;
+try { const j = JSON.parse(fs.readFileSync(indexFile, 'utf8')); if (Array.isArray(j.data) && j.data.length) distIndex = j; } catch { } // eski de olsa kullanılır
 async function aptList(p) {
   for (let attempt = 0; attempt < 4; attempt++) {
     if (!spend('apt')) throw new Error('cap');
@@ -99,13 +100,19 @@ async function buildDistrictIndex() {
   console.log('İlçe dizini hazır:', data.length, 'il');
   return j;
 }
-// Dizin hazır değilse arka planda oluşturulur; istekler beklemez (hazır olana dek ilçe algılama kapalı kalır).
+// Dizin yoksa ya da eskiyse arka planda yenilenir; istekler beklemez ve yenisi gelene dek eskisi sunulur.
+// Yalnızca hiç dizin yokken (ilk kurulum) null döner. Başarısız denemeden sonra 1 saat beklenir (kota korunur).
 function getDistrictIndex() {
-  if (distIndex) return distIndex;
-  if (!distBuilding && KEYS.apt) distBuilding = buildDistrictIndex().then(j => { distIndex = j; }, e => console.error('İlçe dizini kurulamadı:', e.message)).finally(() => { distBuilding = null; });
-  return null;
+  const stale = !distIndex || !(Date.now() - distIndex.t < INDEX_MAX_AGE);
+  if (stale && !distBuilding && KEYS.apt && Date.now() >= distRetryAfter) {
+    distBuilding = buildDistrictIndex()
+      .then(j => { distIndex = j; }, e => { distRetryAfter = Date.now() + 3600e3; console.error('İlçe dizini kurulamadı:', e.message); })
+      .finally(() => { distBuilding = null; });
+  }
+  return distIndex;
 }
 setTimeout(getDistrictIndex, 3000).unref();
+setInterval(getDistrictIndex, 6 * 3600e3).unref(); // sunucu uzun süre açık kalsa da yenilensin
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
