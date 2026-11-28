@@ -13,8 +13,9 @@ Canlı: http://vvkt33h2pmm1ehaszjan4onw.188.132.198.144.sslip.io/ (geçici adres
   - `/api/config` → hangi kaynakların anahtarı tanımlı
 - `public/index.html`: tek sayfa arayüz (Leaflet + OSM haritası). Üç sütun: arama, seçilen adres, harita.
   Arama iki listede çıkar: "Resmi adres kayıtları" (apiturkiye) ve "Yer/site/cami/işyeri" (Google + Yandex + Photon + Nominatim).
+  Yazarken (4+ harf, 600 ms bekleme) yalnızca apiturkiye + Photon aranır; Google, Yandex ve Nominatim yalnızca Enter/"Ara" ile.
   Yer seçilince mahalle/ilçe/il apiturkiye kayıtlarıyla eşleştirilir, 300 m çevredeki sokaklar (Photon) listelenir.
-- Koruma: IP başına dakikada 40 istek; servis başına günlük tavan (apiturkiye 950, Yandex 900, Google 160); önbellek. Sayaçlar `/data/usage.json` içinde (Coolify kalıcı volume).
+- Koruma: IP başına dakikada 80 istek; servis başına günlük tavan (apiturkiye 950, Yandex 900, Google 160); önbellek. Sayaçlar `/data/usage.json` içinde (Coolify kalıcı volume).
 
 ## Ortam değişkenleri (değerleri repoda YOK; Coolify > adres > Environment Variables)
 `APITURKIYE_KEY`, `YANDEX_GEOCODER_KEY`, `GOOGLE_PLACES_KEY`. İsteğe bağlı: `APT_DAILY_MAX`, `YANDEX_DAILY_MAX`, `GOOGLE_DAILY_MAX`, `RATE_PER_MIN`.

@@ -257,10 +257,22 @@ async function districtIndex() {
 }
 
 /* ---------------- Arama ---------------- */
-async function runSearch() {
+// live = yazarken arama: yalnızca resmi kayıtlar + Photon. Google/Yandex (dar kota) ve
+// Nominatim (yazarken aramayı yasaklıyor) yalnızca Enter / "Ara" ile çalışır.
+let liveTimer, lastKey = '';
+const searchKey = () => [$('#q').value, $('#il').value, $('#ilce').value].map(norm).join('|');
+function scheduleLive() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    if (norm($('#q').value).length >= 4 && searchKey() !== lastKey) runSearch(true);
+  }, 600);
+}
+async function runSearch(live = false) {
+  clearTimeout(liveTimer);
   const raw = $('#q').value.trim();
   if (raw.length < 3) { $('#scope').textContent = 'En az 3 harf yazın.'; return; }
   const seq = ++searchSeq;
+  lastKey = searchKey();
   $('#scope').textContent = '';
   $('#aptRes').innerHTML = cfg.apt ? '<div class="empty">Aranıyor…</div>' : '<div class="empty">Resmi adres kayıtları şu an bağlı değil.</div>';
   $('#poiRes').innerHTML = '<div class="empty">Aranıyor…</div>';
@@ -282,7 +294,7 @@ async function runSearch() {
   })();
 
   const osmQ = [raw, $('#ilce').value.trim(), $('#il').value.trim()].filter(Boolean).join(', ');
-  const parts = await Promise.allSettled([searchGoogle(osmQ), searchYandex(osmQ), searchPhoton(osmQ), searchNominatim(osmQ)]);
+  const parts = await Promise.allSettled(live ? [searchPhoton(osmQ)] : [searchGoogle(osmQ), searchYandex(osmQ), searchPhoton(osmQ), searchNominatim(osmQ)]);
   if (seq !== searchSeq) return;
   const seen = new Set(), pois = [];
   for (const p of parts) if (p.status === 'fulfilled') for (const x of p.value) {
@@ -291,7 +303,9 @@ async function runSearch() {
   }
   const failed = parts.filter(p => p.status === 'rejected').length;
   $('#poiStatus').textContent = failed ? `${failed} kaynak yanıt vermedi` : '';
-  renderPois(pois);
+  // Yazarken harita yerinden oynamasın; ön sonuç listesinin altına tam arama hatırlatması
+  renderPois(pois, !live);
+  if (live) $('#poiRes').insertAdjacentHTML('beforeend', '<div class="empty">Bunlar ön sonuçlar. Site / işyeri için <b>Enter</b>’a veya <b>Ara</b>’ya basın.</div>');
 }
 async function aptSearch(q, provinceCode, districtCode, extra = {}) {
   if (!q || norm(q).length < 3) return [];
@@ -314,14 +328,14 @@ function renderApt(res) {
   $('#aptStatus').textContent = res.length ? res.length + ' sonuç' : '';
   $('#aptRes').innerHTML = res.length ? res.map(aptRow).join('') : '<div class="empty">Resmi kayıtlarda eşleşme yok. Aşağıdaki yer sonuçlarına bakın.</div>';
 }
-function renderPois(pois) {
+function renderPois(pois, fit = true) {
   poiItems = pois;
   poiLayer.clearLayers();
   $('#poiRes').innerHTML = pois.length ? pois.map((p, i) =>
     `<button class="item" data-poi="${i}"><b><span class="tag">${esc(p.src)}</span>${esc(p.name)}</b><span>${esc(p.desc || '')}</span></button>`).join('')
     : '<div class="empty">Haritada böyle bir yer bulunamadı. Daha az kelimeyle veya ilçe ekleyerek deneyin.</div>';
   pois.forEach((p, i) => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#1857d6', weight: 2, fillOpacity: .25 }).bindTooltip(p.name).on('click', () => pickPoi(i)).addTo(poiLayer));
-  if (pois.length) map.fitBounds(L.latLngBounds(pois.map(p => [p.lat, p.lon])).pad(0.2), { maxZoom: 15 });
+  if (fit && pois.length) map.fitBounds(L.latLngBounds(pois.map(p => [p.lat, p.lon])).pad(0.2), { maxZoom: 15 });
 }
 
 /* ---------------- Seçim ---------------- */
@@ -467,7 +481,8 @@ const pin = L.marker([0, 0]);
 map.on('click', e => { document.querySelectorAll('[data-poi]').forEach(b => b.classList.remove('on')); showPlace(e.latlng.lat, e.latlng.lng, 'Haritada seçilen nokta'); });
 
 /* ---------------- Olaylar ---------------- */
-$('#go').onclick = runSearch;
+$('#go').onclick = () => runSearch();
+for (const id of ['#q', '#il', '#ilce']) $(id).addEventListener('input', scheduleLive);
 $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
 $('#ilce').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
 $('#il').addEventListener('change', fillIlce);
