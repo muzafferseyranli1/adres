@@ -497,13 +497,14 @@ async function matchOfficial(addr) {
 }
 
 /* ---------------- Google: yazarken öneri ve seçilen adresin doldurulması ---------------- */
-const streetKey = s => norm(s).replace(/\b(caddesi|cadde|cad|cd|sokagi|sokak|sok|sk|bulvari|bulvar|blv)\b/g, ' ').replace(/\s+/g, ' ').trim();
+// Google "Doktor" yazar, resmi kayıt "DR.": ikisi aynı sayılır
+const streetKey = s => norm(s).replace(/(^| )doktor(?= |$)/g, '$1dr').replace(/\b(caddesi|cadde|cad|cd|sokagi|sokak|sok|sk|bulvari|bulvar|blv)\b/g, ' ').replace(/\s+/g, ' ').trim();
 const addrParts = comps => {
   const get = (...types) => { for (const t of types) { const c = comps.find(x => x.types?.includes(t)); if (c) return c.longText; } };
   return Object.fromEntries(Object.entries({
     province: get('administrative_area_level_1'), town: get('administrative_area_level_2'),
     suburb: get('administrative_area_level_4', 'neighborhood', 'sublocality_level_1', 'sublocality', 'administrative_area_level_3'),
-    road: get('route'), no: get('street_number'),
+    road: get('route'), no: get('street_number')?.replace(/^no(?=[ .:d])[ .:]*/i, ''),
   }).filter(([, v]) => v));
 };
 // Harita kullanılmaz: Google içeriği Google dışı haritayla birlikte kullanılamaz.
@@ -527,7 +528,10 @@ async function fillFromGoogle(id, name, token) {
     if (cfg.apt && patch.ilce?.code) {
       try { // sokağı resmi kayıtta bul: önce mahallede, mahalle belli değilse ilçede
         const scope = patch.mahalle?.code ? { neighborhoodCode: patch.mahalle.code } : { districtCode: patch.ilce.code };
-        const found = (await aptSearch(g.yol, null, null, { ...scope, types: 'street' })).filter(s => streetKey(s.name) === streetKey(g.yol));
+        const find = async q => (await aptSearch(q, null, null, { ...scope, types: 'street' })).filter(s => streetKey(s.name) === streetKey(g.yol));
+        let found = await find(g.yol);
+        // Unvanla arama sonuç vermezse unvansız dene ("Doktor Mediha Eldem" -> "mediha eldem")
+        if (!found.length && /(^| )dr(?= |$)/.test(streetKey(g.yol))) found = await find(streetKey(g.yol).replace(/(^| )dr(?= |$)/g, ' ').trim());
         if (found.length === 1) {
           patch.sokak = ref(found[0]);
           if (!patch.mahalle?.code && found[0].neighborhood) patch.mahalle = ref(found[0].neighborhood);
