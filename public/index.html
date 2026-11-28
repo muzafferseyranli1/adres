@@ -21,6 +21,11 @@
   input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); }
   input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   #q { font-size: 16px; padding: 10px 12px; }
+  .qwrap { position: relative; }
+  #sug { position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 20; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.16); max-height: 360px; overflow-y: auto; }
+  #sug .item:first-child { border-top: 0; }
+  .sugfoot { text-align: right; padding: 4px 10px 6px; border-top: 1px solid var(--line); }
+  .gattr { font: 400 12px Roboto, sans-serif; color: #5e5e5e; white-space: nowrap; }
   .row { display: flex; gap: 8px; margin-top: 8px; }
   button { cursor: pointer; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 7px 12px; color: var(--ink); }
   button:hover { border-color: var(--accent); }
@@ -61,13 +66,18 @@
     <div id="banner" class="banner" hidden></div>
     <div class="pad" style="border-bottom:1px solid var(--line)">
       <h1>Adres Bulucu</h1>
-      <input id="q" type="text" autocomplete="off" placeholder="Müşteri ne dediyse yazın…" autofocus>
+      <div class="qwrap">
+        <input id="q" type="text" autocomplete="off" placeholder="Müşteri ne dediyse yazın…" autofocus>
+        <div id="sug" hidden></div>
+      </div>
       <div class="row">
         <input id="il" type="text" list="ilList" placeholder="İl (isteğe bağlı)" autocomplete="off">
         <input id="ilce" type="text" list="ilceList" placeholder="İlçe (isteğe bağlı)" autocomplete="off">
         <button id="go" class="primary">Ara</button>
       </div>
       <datalist id="ilList"></datalist><datalist id="ilceList"></datalist>
+      <div class="row"><input id="region" type="text" placeholder="Öncelikli bölge (örn. Bahçelievler İstanbul)" autocomplete="off"></div>
+      <div id="regionInfo" class="hint"></div>
       <div class="hint">Örn: <i>yıldız sitesi çankaya</i> · <i>gül sokak kadıköy</i> · <i>ulu cami bursa</i> · <i>bağdat caddesi</i></div>
       <div id="scope" class="hint"></div>
     </div>
@@ -185,7 +195,8 @@ async function searchGoogle(q) {
   const r = await fetch('/api/google/search?' + new URLSearchParams({ q }));
   if (!r.ok) throw new Error('Google ' + r.status);
   const j = await r.json();
-  return (j.places || []).map(p => ({ src: 'Google', name: p.displayName?.text, desc: p.formattedAddress, lat: p.location?.latitude, lon: p.location?.longitude, kind: p.primaryTypeDisplayName?.text })).filter(x => x.name && x.lat);
+  // Koordinat istenmez: Google içeriği Google dışı haritada (OSM) kullanılamaz (Places şartları 15.2)
+  return (j.places || []).map(p => ({ src: 'Google', id: p.id, name: p.displayName?.text, desc: p.formattedAddress })).filter(x => x.name && x.id);
 }
 async function nearbyStreets(lat, lon) {
   // Photon ters arama: noktanın ~300 m çevresindeki adı kayıtlı yollar
@@ -204,8 +215,17 @@ async function nearbyStreets(lat, lon) {
 }
 
 /* ---------------- Sorgudan il / ilçe algılama ---------------- */
-const hasWord = (hay, needle) => needle && (' ' + hay + ' ').includes(' ' + needle + ' ');
 const cutWord = (hay, needle) => (' ' + hay + ' ').replace(' ' + needle + ' ', ' ').trim();
+// Bir il/ilçe adı sokak veya yer adının parçası olabilir ("yavuz selim caddesi" -> Kars/Selim DEĞİL).
+// Yalnızca sorgunun sonundaysa ya da "cadde, sokak, sitesi, cami..." kelimesinden sonra geliyorsa konum sayılır.
+const isTypeWord = w => /^(cad|cadd|cade|cadde[a-z]*|cadesi|cd|sokak|sokagi|sok|sk|mahalle[a-z]*|mah|mh|site|sitesi|apartman[a-z]*|apt|cami|camii|camisi|bulvar[a-z]*|blv|meydan[a-z]*|okulu|hastanesi)$/.test(w);
+function isScopeAt(query, name) {
+  const w = query.split(' '), n = name.split(' ');
+  const lastType = w.reduce((last, x, i) => isTypeWord(x) ? i : last, -1);
+  for (let i = w.length - n.length; i >= 0; i--)
+    if (n.every((x, k) => w[i + k] === x)) return i + n.length === w.length || (lastType >= 0 && i > lastType);
+  return false;
+}
 async function detectScope(raw) {
   const out = { prov: null, dist: null, rest: raw, auto: [] };
   if (!cfg.apt) return out;
@@ -214,7 +234,7 @@ async function detectScope(raw) {
   const provs = await provinces();
   if (ilIn) out.prov = provs.find(p => norm(p.name) === ilIn) || null;
   else {
-    const hit = provs.filter(p => hasWord(nq, norm(p.name))).sort((a, b) => b.name.length - a.name.length)[0];
+    const hit = provs.filter(p => isScopeAt(nq, norm(p.name))).sort((a, b) => b.name.length - a.name.length)[0];
     // Tek kelime il adıysa (örn. yalnızca "ankara") sorgudan çıkarma
     if (hit && cutWord(nq, norm(hit.name)).length >= 3) { out.prov = hit; nq = cutWord(nq, norm(hit.name)); out.auto.push(title(hit.name)); }
   }
@@ -222,7 +242,7 @@ async function detectScope(raw) {
     const ds = await districts(out.prov.code);
     if (ilceIn) out.dist = ds.find(d => norm(d.name) === ilceIn) || null;
     else {
-      const hit = ds.filter(d => norm(d.name) !== 'merkez' && hasWord(nq, norm(d.name))).sort((a, b) => b.name.length - a.name.length)[0];
+      const hit = ds.filter(d => norm(d.name) !== 'merkez' && isScopeAt(nq, norm(d.name))).sort((a, b) => b.name.length - a.name.length)[0];
       if (hit && cutWord(nq, norm(hit.name)).length >= 3) { out.dist = hit; nq = cutWord(nq, norm(hit.name)); out.auto.push(title(hit.name)); }
     }
   }
@@ -233,7 +253,7 @@ async function detectScope(raw) {
     for (const pr of idx) for (const d of pr.d) {
       const nd = norm(d.n);
       if (nd === 'merkez') continue;
-      if (want ? nd === want : (hasWord(nq, nd) && cutWord(nq, nd).length >= 3)) hits.push({ prov: { code: pr.p, name: pr.pn }, dist: { code: d.c, name: d.n }, len: nd.length });
+      if (want ? nd === want : (isScopeAt(nq, nd) && cutWord(nq, nd).length >= 3)) hits.push({ prov: { code: pr.p, name: pr.pn }, dist: { code: d.c, name: d.n }, len: nd.length });
     }
     const maxLen = Math.max(0, ...hits.map(h => h.len)), best = hits.filter(h => h.len === maxLen);
     if (best.length === 1) { out.prov = best[0].prov; out.dist = best[0].dist; }
@@ -298,7 +318,7 @@ async function runSearch(live = false) {
   if (seq !== searchSeq) return;
   const seen = new Set(), pois = [];
   for (const p of parts) if (p.status === 'fulfilled') for (const x of p.value) {
-    const k = norm(x.name) + '|' + x.lat.toFixed(3) + '|' + x.lon.toFixed(3);
+    const k = norm(x.name) + '|' + (x.id || x.lat.toFixed(3) + '|' + x.lon.toFixed(3));
     if (!seen.has(k)) { seen.add(k); pois.push(x); }
   }
   const failed = parts.filter(p => p.status === 'rejected').length;
@@ -309,7 +329,14 @@ async function runSearch(live = false) {
 }
 async function aptSearch(q, provinceCode, districtCode, extra = {}) {
   if (!q || norm(q).length < 3) return [];
-  const j = await apt('autocomplete', { q, provinceCode, districtCode, types: 'all', limit: 20, ...extra });
+  const params = { q, provinceCode, districtCode, types: 'all', limit: 20, ...extra };
+  // "cadde / sokak / bulvar" yazıldıysa aynı adlı mahalleler üste çıkmasın: önce yalnızca sokaklar
+  const wantsStreet = norm(q).split(' ').some(w => /^(cad|cadd|cade|cadde[a-z]*|cadesi|cd|sokak|sokagi|sok|sk|bulvar[a-z]*|blv)$/.test(w));
+  if (wantsStreet && params.types === 'all') {
+    const s = await apt('autocomplete', { ...params, types: 'street' });
+    if (s.data?.length) return s.data;
+  }
+  const j = await apt('autocomplete', params);
   return j.data || [];
 }
 function aptErr(e) {
@@ -332,10 +359,11 @@ function renderPois(pois, fit = true) {
   poiItems = pois;
   poiLayer.clearLayers();
   $('#poiRes').innerHTML = pois.length ? pois.map((p, i) =>
-    `<button class="item" data-poi="${i}"><b><span class="tag">${esc(p.src)}</span>${esc(p.name)}</b><span>${esc(p.desc || '')}</span></button>`).join('')
+    `<button class="item" data-poi="${i}"><b><span class="tag"${p.src === 'Google' ? ' translate="no"' : ''}>${p.src === 'Google' ? 'Google Maps' : esc(p.src)}</span>${esc(p.name)}</b><span>${esc(p.desc || '')}</span></button>`).join('')
     : '<div class="empty">Haritada böyle bir yer bulunamadı. Daha az kelimeyle veya ilçe ekleyerek deneyin.</div>';
-  pois.forEach((p, i) => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#1857d6', weight: 2, fillOpacity: .25 }).bindTooltip(p.name).on('click', () => pickPoi(i)).addTo(poiLayer));
-  if (fit && pois.length) map.fitBounds(L.latLngBounds(pois.map(p => [p.lat, p.lon])).pad(0.2), { maxZoom: 15 });
+  const onMap = pois.filter(p => p.src !== 'Google'); // Google sonuçları OSM haritasında gösterilmez
+  pois.forEach((p, i) => { if (p.src !== 'Google') L.circleMarker([p.lat, p.lon], { radius: 7, color: '#1857d6', weight: 2, fillOpacity: .25 }).bindTooltip(p.name).on('click', () => pickPoi(i)).addTo(poiLayer); });
+  if (fit && onMap.length) map.fitBounds(L.latLngBounds(onMap.map(p => [p.lat, p.lon])).pad(0.2), { maxZoom: 15 });
 }
 
 /* ---------------- Seçim ---------------- */
@@ -410,7 +438,8 @@ async function loadDoors(q, seq = detailSeq) {
 async function pickPoi(i) {
   const p = poiItems[i];
   document.querySelectorAll('[data-poi]').forEach(b => b.classList.toggle('on', +b.dataset.poi === i));
-  showPlace(p.lat, p.lon, p.name, p.addr);
+  if (p.src === 'Google') fillFromGoogle(p.id, p.name);
+  else showPlace(p.lat, p.lon, p.name, p.addr);
 }
 async function showPlace(lat, lon, name, addr) {
   const seq = ++placeSeq;
@@ -422,6 +451,23 @@ async function showPlace(lat, lon, name, addr) {
     if (!addr) addr = (await nominatim('reverse', { lat, lon, zoom: 18 })).address || {};
   } catch { addr = {}; }
   if (seq !== placeSeq) return;
+  const { g, patch, mahCands, note } = await matchOfficial(addr);
+  if (seq !== placeSeq) return;
+  box.innerHTML = `<div class="place"><b>${esc(name || 'Seçilen nokta')}</b>Haritaya göre: ${esc([g.mahalle, g.ilce, g.il].filter(Boolean).join(', ') || 'bilgi yok')}${g.yol ? '<br>Üzerindeki yol: ' + esc(g.yol) : ''}${note ? '<br><i>' + esc(note) + '</i>' : ''}</div>`
+    + mahChips(mahCands)
+    + '<h2>Yakındaki sokaklar <small>müşteriye sorun</small></h2><div class="chips" id="near"><span class="hint">Yükleniyor…</span></div>';
+  setSel(patch);
+  try {
+    let near = await nearbyStreets(lat, lon);
+    if (seq !== placeSeq) return;
+    if (g.yol && !near.some(n => norm(n.name) === norm(g.yol))) near.unshift({ name: g.yol, d: 0 });
+    $('#near').innerHTML = near.length ? near.map(n => `<button class="chip" data-near="${esc(n.name)}">${esc(n.name)}${n.d ? ` <span style="color:var(--mute)">~${Math.round(n.d / 10) * 10} m</span>` : ''}</button>`).join('') : '<span class="hint">Yakında adı kayıtlı sokak yok.</span>';
+  } catch { if (seq === placeSeq) $('#near').innerHTML = '<span class="hint">Yakındaki sokaklar alınamadı.</span>'; }
+}
+const mahChips = c => c.length > 1 ? '<div class="chips">' + c.map(m => `<button class="chip" data-mahc="${esc(m.code)}" data-name="${esc(mahLabel(m))}">${esc(mahLabel(m))}</button>`).join('') + '</div>' : '';
+
+// Dış kaynaktan gelen adres parçalarını resmi (apiturkiye) il/ilçe/mahalle kayıtlarıyla eşle
+async function matchOfficial(addr) {
   const g = { il: addr.province || addr.state, ilce: addr.town || addr.city_district || addr.county || addr.municipality || addr.city,
     mahalle: addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.hamlet, yol: addr.road || addr.pedestrian };
   let note = '', patch = { il: g.il ? { name: g.il } : null, ilce: g.ilce ? { name: g.ilce } : null, mahalle: g.mahalle ? { name: g.mahalle.replace(/\s+Mahallesi$/i, '') } : null, sokak: null, kapi: null };
@@ -447,18 +493,107 @@ async function showPlace(lat, lon, name, addr) {
       }
     } catch (e) { note = aptErr(e); }
   }
-  if (seq !== placeSeq) return;
-  box.innerHTML = `<div class="place"><b>${esc(name || 'Seçilen nokta')}</b>Haritaya göre: ${esc([g.mahalle, g.ilce, g.il].filter(Boolean).join(', ') || 'bilgi yok')}${g.yol ? '<br>Üzerindeki yol: ' + esc(g.yol) : ''}${note ? '<br><i>' + esc(note) + '</i>' : ''}</div>`
-    + (mahCands.length > 1 ? '<div class="chips">' + mahCands.map(m => `<button class="chip" data-mahc="${esc(m.code)}" data-name="${esc(mahLabel(m))}">${esc(mahLabel(m))}</button>`).join('') + '</div>' : '')
-    + '<h2>Yakındaki sokaklar <small>müşteriye sorun</small></h2><div class="chips" id="near"><span class="hint">Yükleniyor…</span></div>';
-  setSel(patch);
-  try {
-    let near = await nearbyStreets(lat, lon);
-    if (seq !== placeSeq) return;
-    if (g.yol && !near.some(n => norm(n.name) === norm(g.yol))) near.unshift({ name: g.yol, d: 0 });
-    $('#near').innerHTML = near.length ? near.map(n => `<button class="chip" data-near="${esc(n.name)}">${esc(n.name)}${n.d ? ` <span style="color:var(--mute)">~${Math.round(n.d / 10) * 10} m</span>` : ''}</button>`).join('') : '<span class="hint">Yakında adı kayıtlı sokak yok.</span>';
-  } catch { if (seq === placeSeq) $('#near').innerHTML = '<span class="hint">Yakındaki sokaklar alınamadı.</span>'; }
+  return { g, patch, mahCands, note };
 }
+
+/* ---------------- Google: yazarken öneri ve seçilen adresin doldurulması ---------------- */
+const streetKey = s => norm(s).replace(/\b(caddesi|cadde|cad|cd|sokagi|sokak|sok|sk|bulvari|bulvar|blv)\b/g, ' ').replace(/\s+/g, ' ').trim();
+const addrParts = comps => {
+  const get = (...types) => { for (const t of types) { const c = comps.find(x => x.types?.includes(t)); if (c) return c.longText; } };
+  return Object.fromEntries(Object.entries({
+    province: get('administrative_area_level_1'), town: get('administrative_area_level_2'),
+    suburb: get('administrative_area_level_4', 'neighborhood', 'sublocality_level_1', 'sublocality', 'administrative_area_level_3'),
+    road: get('route'), no: get('street_number'),
+  }).filter(([, v]) => v));
+};
+// Harita kullanılmaz: Google içeriği Google dışı haritayla birlikte kullanılamaz.
+async function fillFromGoogle(id, name, token) {
+  const seq = ++placeSeq, box = $('#place');
+  pin.remove();
+  box.innerHTML = '<div class="place">Adres ayrıntısı alınıyor…</div>';
+  let j;
+  try {
+    const r = await fetch('/api/google/place?' + new URLSearchParams({ id, ...(token ? { token } : {}) }));
+    j = await r.json();
+    if (!r.ok) throw new Error(j?.error?.message || r.status);
+  } catch (e) { if (seq === placeSeq) box.innerHTML = `<div class="place">Adres ayrıntısı alınamadı: ${esc(e.message)}</div>`; return; }
+  const addr = addrParts(j.addressComponents || []);
+  const { no, ...match } = addr;
+  const { g, patch, mahCands, note } = await matchOfficial(match);
+  if (seq !== placeSeq) return;
+  let streetNote = '';
+  if (g.yol) {
+    patch.sokak = { name: g.yol };
+    if (cfg.apt && patch.ilce?.code) {
+      try { // sokağı resmi kayıtta bul: önce mahallede, mahalle belli değilse ilçede
+        const scope = patch.mahalle?.code ? { neighborhoodCode: patch.mahalle.code } : { districtCode: patch.ilce.code };
+        const found = (await aptSearch(g.yol, null, null, { ...scope, types: 'street' })).filter(s => streetKey(s.name) === streetKey(g.yol));
+        if (found.length === 1) {
+          patch.sokak = ref(found[0]);
+          if (!patch.mahalle?.code && found[0].neighborhood) patch.mahalle = ref(found[0].neighborhood);
+        } else streetNote = 'Sokak resmi kayıtta tek başına eşleşmedi; kontrol edin.';
+      } catch (e) { streetNote = aptErr(e); }
+    }
+  }
+  if (seq !== placeSeq) return;
+  if (no) patch.kapi = { name: no };
+  box.innerHTML = `<div class="place"><b>${esc(name || 'Seçilen adres')}</b>${esc(j.formattedAddress || '')} <span class="gattr" translate="no">Google Maps</span>${[patch.mahalle ? '' : note, streetNote].filter(Boolean).map(n => '<br><i>' + esc(n) + '</i>').join('')}</div>` + (patch.mahalle ? '' : mahChips(mahCands));
+  setSel(patch);
+}
+
+// Öncelikli bölge (dükkânın çevresi): tarayıcıda saklanır; koordinatı OSM'den (Photon) bulunur
+let region = null;
+try { region = JSON.parse(localStorage.getItem('adres.bolge')); } catch { }
+const showRegion = msg => { $('#region').value = region?.text || ''; $('#regionInfo').textContent = msg ?? (region ? '✓ ' + region.label + ' çevresi öncelikli' : 'Boşsa tüm Türkiye aranır.'); };
+async function setRegion(text) {
+  text = text.trim();
+  region = null;
+  let msg;
+  if (text) {
+    try {
+      const [hit] = await searchPhoton(text);
+      if (hit) region = { text, label: [hit.name, hit.desc].filter(Boolean).join(', '), lat: hit.lat, lon: hit.lon };
+      else msg = 'Bölge bulunamadı; ilçe ve il yazın.';
+    } catch { msg = 'Bölge aranamadı, tekrar deneyin.'; }
+  }
+  try { region ? localStorage.setItem('adres.bolge', JSON.stringify(region)) : localStorage.removeItem('adres.bolge'); } catch { }
+  showRegion(msg);
+}
+
+// http adresinde randomUUID yoktur; getRandomValues her yerde çalışır
+const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+let sugToken = newToken(), sugItems = [], sugActive = -1, sugTimer, sugSeq = 0;
+function hideSug() { clearTimeout(sugTimer); sugSeq++; sugItems = []; sugActive = -1; $('#sug').hidden = true; }
+function scheduleSug() {
+  hideSug();
+  if (!cfg.google || $('#q').value.trim().length < 3) return;
+  sugTimer = setTimeout(loadSug, 450);
+}
+async function loadSug() {
+  const seq = ++sugSeq;
+  const q = [$('#q').value.trim(), $('#ilce').value.trim(), $('#il').value.trim()].filter(Boolean).join(' ');
+  try {
+    const r = await fetch('/api/google/suggest?' + new URLSearchParams({ q, token: sugToken, ...(region ? { lat: region.lat, lon: region.lon } : {}) }));
+    const j = await r.json();
+    if (seq !== sugSeq) return;
+    if (!r.ok) { $('#sug').innerHTML = `<div class="empty">Öneri alınamadı: ${esc(j?.error?.message || r.status)}</div>`; $('#sug').hidden = false; return; }
+    sugItems = (j.suggestions || []).map(s => s.placePrediction).filter(Boolean)
+      .map(p => ({ id: p.placeId, main: p.structuredFormat?.mainText?.text || p.text?.text, sub: p.structuredFormat?.secondaryText?.text || '' }));
+    renderSug();
+  } catch { }
+}
+function renderSug() {
+  if (!sugItems.length) { $('#sug').hidden = true; return; }
+  $('#sug').innerHTML = sugItems.map((s, i) => `<button type="button" class="item${i === sugActive ? ' on' : ''}" data-sug="${i}"><b>${esc(s.main)}</b><span>${esc(s.sub)}</span></button>`).join('') + '<div class="sugfoot"><span class="gattr" translate="no">Google Maps</span></div>';
+  $('#sug').hidden = false;
+}
+function pickSug(i) {
+  const s = sugItems[i]; if (!s) return;
+  const token = sugToken; sugToken = newToken(); // seçimle oturum biter
+  clearTimeout(liveTimer); hideSug();
+  fillFromGoogle(s.id, s.main, token);
+}
+
 // Yakındaki sokak adına tıklanınca resmi kayıtta o mahalle/ilçe içinde ara
 async function pickNear(name) {
   if (!cfg.apt || !sel.ilce?.code) { setSel({ sokak: { name }, kapi: null }); return; }
@@ -483,7 +618,20 @@ map.on('click', e => { document.querySelectorAll('[data-poi]').forEach(b => b.cl
 /* ---------------- Olaylar ---------------- */
 $('#go').onclick = () => runSearch();
 for (const id of ['#q', '#il', '#ilce']) $(id).addEventListener('input', scheduleLive);
-$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
+$('#q').addEventListener('input', scheduleSug);
+$('#q').addEventListener('keydown', e => {
+  const open = !$('#sug').hidden && sugItems.length;
+  if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    sugActive = (sugActive + (e.key === 'ArrowDown' ? 1 : sugActive < 0 ? 0 : -1) + sugItems.length) % sugItems.length;
+    renderSug();
+  } else if (e.key === 'Escape') hideSug();
+  else if (e.key === 'Enter') { if (open && sugActive >= 0) pickSug(sugActive); else { hideSug(); runSearch(); } }
+});
+$('#q').addEventListener('blur', hideSug);
+$('#sug').addEventListener('mousedown', e => e.preventDefault()); // tıklarken kutu odağı kaybetmesin
+$('#region').addEventListener('change', e => setRegion(e.target.value));
+showRegion();
 $('#ilce').addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
 $('#il').addEventListener('change', fillIlce);
 async function fillIlce() {
@@ -504,7 +652,8 @@ document.addEventListener('input', e => {
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const d = b.dataset;
-  if (d.apt != null) pickApt(aptItems[+d.apt]);
+  if (d.sug != null) pickSug(+d.sug);
+  else if (d.apt != null) pickApt(aptItems[+d.apt]);
   else if (d.nearapt != null) pickApt(nearItems[+d.nearapt]);
   else if (d.poi != null) pickPoi(+d.poi);
   else if (d.str != null) setSel({ sokak: ref(streetList[+d.str]), kapi: null });

@@ -20,7 +20,8 @@ const PORT = +process.env.PORT || 3900;
 const key = name => (process.env[name] || '').trim().replace(/^["']|["']$/g, '').trim();
 const KEYS = { apt: key('APITURKIYE_KEY'), yandex: key('YANDEX_GEOCODER_KEY'), google: key('GOOGLE_PLACES_KEY') };
 // Günlük tavanlar sağlayıcı limitinin biraz altında tutulur (Yandex limiti aşılırsa erişimi kalıcı kapatıyor).
-const DAILY = { apt: +process.env.APT_DAILY_MAX || 950, yandex: +process.env.YANDEX_DAILY_MAX || 900, google: +process.env.GOOGLE_DAILY_MAX || 160 } // Google: ayda 5.000 ücretsiz Text Search Pro; 160/gün bunun altında kalır;
+const DAILY = { apt: +process.env.APT_DAILY_MAX || 950, yandex: +process.env.YANDEX_DAILY_MAX || 900, google: +process.env.GOOGLE_DAILY_MAX || 160, // ayda 5.000 ücretsiz Text Search Pro
+  gsuggest: +process.env.GOOGLE_SUGGEST_DAILY_MAX || 320, gdetails: +process.env.GOOGLE_DETAILS_DAILY_MAX || 320 }; // ayda 10.000'er ücretsiz (öneri / adres ayrıntısı)
 const PER_IP_PER_MIN = +process.env.RATE_PER_MIN || 80;
 const ROOT = path.join(__dirname, 'public');
 
@@ -65,7 +66,7 @@ async function upstream(res, svc, cacheKey, ttlMin, url, init) {
   let r, body;
   try { r = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) }); body = await r.text(); }
   catch { return err(res, 502, 'upstream_unreachable', 'Servise ulaşılamadı.'); }
-  if (r.status === 200) cachePut(cacheKey, body, ttlMin);
+  if (r.status === 200 && ttlMin > 0) cachePut(cacheKey, body, ttlMin); // ttl 0: saklanmaz (Google şartları)
   send(res, r.status, body);
 }
 
@@ -147,10 +148,33 @@ http.createServer(async (req, res) => {
       }
       if (p === '/api/google/search') {
         if (!KEYS.google) return err(res, 503, 'no_key', 'GOOGLE_PLACES_KEY tanımlı değil.');
-        return upstream(res, 'google', 'g:' + q.toLowerCase(), 60, 'https://places.googleapis.com/v1/places:searchText', {
+        return upstream(res, 'google', 'g:', 0, 'https://places.googleapis.com/v1/places:searchText', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': KEYS.google, 'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location,places.primaryTypeDisplayName' },
+          headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': KEYS.google, 'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress' },
           body: JSON.stringify({ textQuery: q, languageCode: 'tr', regionCode: 'TR', pageSize: 8 }),
+        });
+      }
+      // Yazarken öneri (Places Autocomplete). lat/lon verilirse o bölgeye öncelik verilir.
+      const token = u.searchParams.get('token') || '';
+      const tokenOk = /^[A-Za-z0-9_-]{8,36}$/.test(token);
+      if (p === '/api/google/suggest') {
+        if (!KEYS.google) return err(res, 503, 'no_key', 'GOOGLE_PLACES_KEY tanımlı değil.');
+        if (q.length < 3 || q.length > 200 || !tokenOk) return err(res, 400, 'invalid_query', 'Geçersiz sorgu.');
+        const body = { input: q, includedRegionCodes: ['tr'], languageCode: 'tr', regionCode: 'TR', sessionToken: token };
+        const lat = parseFloat(u.searchParams.get('lat')), lon = parseFloat(u.searchParams.get('lon'));
+        if (lat >= 35 && lat <= 43 && lon >= 25 && lon <= 46) body.locationBias = { circle: { center: { latitude: lat, longitude: lon }, radius: 15000 } };
+        return upstream(res, 'gsuggest', 'gs:', 0, 'https://places.googleapis.com/v1/places:autocomplete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': KEYS.google }, body: JSON.stringify(body),
+        });
+      }
+      // Seçilen yerin adres parçaları. Yalnızca temel (Essentials) alanlar istenir; displayName daha pahalı sınıftadır.
+      if (p === '/api/google/place') {
+        if (!KEYS.google) return err(res, 503, 'no_key', 'GOOGLE_PLACES_KEY tanımlı değil.');
+        const id = u.searchParams.get('id') || '';
+        if (!/^[A-Za-z0-9_-]{10,400}$/.test(id) || (token && !tokenOk)) return err(res, 400, 'invalid_request', 'Geçersiz istek.');
+        const qs = new URLSearchParams({ languageCode: 'tr', regionCode: 'TR', ...(token ? { sessionToken: token } : {}) });
+        return upstream(res, 'gdetails', 'gd:', 0, `https://places.googleapis.com/v1/places/${id}?${qs}`, {
+          headers: { 'X-Goog-Api-Key': KEYS.google, 'X-Goog-FieldMask': 'id,formattedAddress,addressComponents' },
         });
       }
       return err(res, 404, 'not_found', 'Bulunamadı.');

@@ -14,6 +14,8 @@ Canlı: http://vvkt33h2pmm1ehaszjan4onw.188.132.198.144.sslip.io/ (geçici adres
 - `public/index.html`: tek sayfa arayüz (Leaflet + OSM haritası). Üç sütun: arama, seçilen adres, harita.
   Arama iki listede çıkar: "Resmi adres kayıtları" (apiturkiye) ve "Yer/site/cami/işyeri" (Google + Yandex + Photon + Nominatim).
   Yazarken (4+ harf, 600 ms bekleme) yalnızca apiturkiye + Photon aranır; Google, Yandex ve Nominatim yalnızca Enter/"Ara" ile.
+  Arama kutusunun altında Google Places Autocomplete önerileri açılır (`/api/google/suggest`, `/api/google/place`; günlük tavan 320'şer). "Öncelikli bölge" tarayıcıda saklanır (koordinatı Photon'dan).
+  Google şartları: 15.2 gereği Places içeriği Google dışı haritayla kullanılamaz; Google sonuçları OSM haritasında işaretlenmez, koordinatı istenmez, sunucuda önbelleklenmez. Katı yorumla aynı ekranda OSM haritası bulunması da sorun olabilir; kesin çözüm Google haritasına geçmek veya OSM haritasını kaldırmak. Sonuçların saklanması/kopyalanması da kısıtlı (adres otomatik tamamlama için dar bir istisna var).
   Yer seçilince mahalle/ilçe/il apiturkiye kayıtlarıyla eşleştirilir, 300 m çevredeki sokaklar (Photon) listelenir.
 - Koruma: IP başına dakikada 80 istek; servis başına günlük tavan (apiturkiye 950, Yandex 900, Google 160); önbellek. Sayaçlar `/data/usage.json` içinde (Coolify kalıcı volume).
 
